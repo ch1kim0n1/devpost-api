@@ -54,6 +54,10 @@ class HackathonSummary:
     url: str | None = None
     location: str | None = None
     thumbnail_url: str | None = None
+    submission_period_dates: str | None = None
+    registrations_count: int | None = None
+    prize_amount: str | None = None
+    themes: list[str] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, payload: dict[str, Any]) -> HackathonSummary:
@@ -71,6 +75,10 @@ class HackathonSummary:
             url=_maybe_str(payload.get("url")),
             location=location,
             thumbnail_url=_maybe_str(payload.get("thumbnail_url")),
+            submission_period_dates=_maybe_str(payload.get("submission_period_dates")),
+            registrations_count=_maybe_int(payload.get("registrations_count")),
+            prize_amount=_maybe_str(payload.get("prize_amount")),
+            themes=_parse_theme_names(payload.get("themes")),
         )
 
 
@@ -88,6 +96,13 @@ class ExternalLink:
     label: str | None = None
     domain: str | None = None
     is_github: bool = False
+
+
+@dataclass
+class CreatorProfile:
+    name: str
+    profile_url: str | None = None
+    photo: str | None = None
 
 
 @dataclass
@@ -148,8 +163,12 @@ class ProjectDetails:
     software_id: int | None = None
     tagline: str | None = None
     description: str | None = None
+    hero_image: str | None = None
+    image_urls: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
     submitted_to: list[str] = field(default_factory=list)
     creators: list[str] = field(default_factory=list)
+    creator_profiles: list[CreatorProfile] = field(default_factory=list)
     links: list[ExternalLink] = field(default_factory=list)
     github_urls: list[str] = field(default_factory=list)
     github_repos: list[GitHubRepo] = field(default_factory=list)
@@ -168,3 +187,17 @@ def _maybe_int(value: Any) -> int | None:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _parse_theme_names(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+
+    names: list[str] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return names

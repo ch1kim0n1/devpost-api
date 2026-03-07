@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from html.parser import HTMLParser
-from urllib.parse import ParseResult, urlparse
+from urllib.parse import ParseResult, urljoin, urlparse
 
 from .exceptions import GitHubResolutionError
-from .models import ExternalLink, HackathonProjectsPage, ProjectDetails
+from .models import CreatorProfile, ExternalLink, HackathonProjectsPage, ProjectDetails
 
 DEVPOST_PROJECT_PREFIX = "https://devpost.com/software/"
 DEVPOST_DOMAIN = "devpost.com"
@@ -107,7 +107,7 @@ def github_owner_repo(url_or_owner_repo: str) -> tuple[str, str]:
 
 
 def parse_project_details(url: str, html: str) -> ProjectDetails:
-    parser = _ProjectParser()
+    parser = _ProjectParser(url)
     parser.feed(html)
     parser.close()
 
@@ -125,8 +125,12 @@ def parse_project_details(url: str, html: str) -> ProjectDetails:
         software_id=software_id,
         tagline=parser.tagline,
         description=parser.description,
+        hero_image=parser.hero_image,
+        image_urls=parser.image_urls,
+        tags=parser.tags,
         submitted_to=parser.submitted_to,
         creators=parser.creators,
+        creator_profiles=parser.creator_profiles,
         links=parser.links,
         github_urls=github_urls,
     )
@@ -148,14 +152,19 @@ def _unique(values: Iterable[str]) -> list[str]:
 
 
 class _ProjectParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, source_url: str) -> None:
         super().__init__(convert_charrefs=True)
+        self.source_url = source_url
         self.name = ""
         self.tagline: str | None = None
         self.description: str | None = None
         self.og_title = ""
+        self.hero_image: str | None = None
+        self.image_urls: list[str] = []
+        self.tags: list[str] = []
         self.submitted_to: list[str] = []
         self.creators: list[str] = []
+        self.creator_profiles: list[CreatorProfile] = []
         self.links: list[ExternalLink] = []
         self.github_urls: list[str] = []
 
@@ -163,9 +172,11 @@ class _ProjectParser(HTMLParser):
         self._in_h3 = False
         self._active_link: dict[str, str] | None = None
         self._active_submission_link = False
-        self._active_creator_link = False
+        self._active_creator_profile: dict[str, str] | None = None
+        self._active_tag_text: str | None = None
 
         self._links_depth = 0
+        self._built_with_depth = 0
         self._submissions_depth = 0
         self._team_depth = 0
 
@@ -174,6 +185,8 @@ class _ProjectParser(HTMLParser):
 
         if self._links_depth:
             self._links_depth += 1
+        if self._built_with_depth:
+            self._built_with_depth += 1
         if self._submissions_depth:
             self._submissions_depth += 1
         if self._team_depth:
@@ -191,8 +204,19 @@ class _ProjectParser(HTMLParser):
         class_value = attrs.get("class", "")
         element_id = attrs.get("id", "")
 
+        if tag == "img":
+            raw_src = attrs.get("src") or attrs.get("data-src")
+            if raw_src:
+                image_url = self._normalize_url(raw_src)
+                if image_url:
+                    self._add_image(image_url)
+                    if self._active_creator_profile is not None:
+                        self._active_creator_profile["photo"] = image_url
+
         if tag == "nav" and "app-links" in class_value:
             self._links_depth = 1
+        if element_id == "built-with":
+            self._built_with_depth = 1
         if element_id == "submissions":
             self._submissions_depth = 1
         if element_id == "app-team":
@@ -205,7 +229,11 @@ class _ProjectParser(HTMLParser):
             if self._submissions_depth:
                 self._active_submission_link = True
             if self._team_depth and "user-profile-link" in class_value:
-                self._active_creator_link = True
+                self._active_creator_profile = {"href": href, "name": ""}
+            if self._built_with_depth:
+                self._active_tag_text = ""
+        elif tag == "span" and self._built_with_depth and "cp-tag" in class_value:
+            self._active_tag_text = ""
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "h1":
@@ -214,11 +242,16 @@ class _ProjectParser(HTMLParser):
             self._in_h3 = False
         if tag == "a":
             self._finalize_link()
+            self._finalize_creator_profile()
             self._active_submission_link = False
-            self._active_creator_link = False
+            self._finalize_tag()
+        if tag == "span":
+            self._finalize_tag()
 
         if self._links_depth:
             self._links_depth -= 1
+        if self._built_with_depth:
+            self._built_with_depth -= 1
         if self._submissions_depth:
             self._submissions_depth -= 1
         if self._team_depth:
@@ -242,9 +275,12 @@ class _ProjectParser(HTMLParser):
             if text not in self.submitted_to:
                 self.submitted_to.append(text)
 
-        if self._active_creator_link:
-            if text not in self.creators:
-                self.creators.append(text)
+        if self._active_creator_profile is not None:
+            current = self._active_creator_profile.get("name", "")
+            self._active_creator_profile["name"] = f"{current} {text}".strip()
+
+        if self._active_tag_text is not None:
+            self._active_tag_text = f"{self._active_tag_text} {text}".strip()
 
     def _parse_meta(self, attrs: dict[str, str]) -> None:
         prop = attrs.get("property", "")
@@ -253,12 +289,20 @@ class _ProjectParser(HTMLParser):
             self.og_title = content.removesuffix(" - Devpost")
         if prop == "og:description" and content and self.description is None:
             self.description = content
+        if prop == "og:image" and content:
+            image_url = self._normalize_url(content)
+            if image_url:
+                self.hero_image = image_url
+                self._add_image(image_url)
+        if attrs.get("name") == "keywords" and content:
+            for value in content.split(","):
+                self._add_tag(value)
 
     def _finalize_link(self) -> None:
         if self._active_link is None:
             return
 
-        href = self._active_link.get("href", "").strip()
+        href = self._normalize_url(self._active_link.get("href", "").strip())
         label = self._active_link.get("text", "").strip() or None
         self._active_link = None
 
@@ -272,3 +316,54 @@ class _ProjectParser(HTMLParser):
             self.links.append(link)
         if is_github and href not in self.github_urls:
             self.github_urls.append(href)
+
+    def _finalize_creator_profile(self) -> None:
+        if self._active_creator_profile is None:
+            return
+
+        name = self._active_creator_profile.get("name", "").strip()
+        profile_url = self._normalize_url(self._active_creator_profile.get("href", "").strip())
+        photo = self._normalize_url(self._active_creator_profile.get("photo", "").strip())
+        self._active_creator_profile = None
+
+        if not name:
+            return
+
+        creator = CreatorProfile(name=name, profile_url=profile_url, photo=photo)
+        if all(existing.name != creator.name or existing.profile_url != creator.profile_url for existing in self.creator_profiles):
+            self.creator_profiles.append(creator)
+        if name not in self.creators:
+            self.creators.append(name)
+
+    def _normalize_url(self, raw_url: str) -> str:
+        if not raw_url:
+            return ""
+        value = raw_url.strip()
+        if value.startswith("//"):
+            return f"https:{value}"
+        if value.startswith("http://") or value.startswith("https://"):
+            return value
+        return urljoin(self.source_url, value)
+
+    def _add_image(self, image_url: str) -> None:
+        lowered = image_url.lower()
+        if any(token in lowered for token in ("favicon", "avatar", "gravatar", "/icons/", "logo.svg")):
+            return
+        if image_url not in self.image_urls:
+            self.image_urls.append(image_url)
+
+    def _finalize_tag(self) -> None:
+        if self._active_tag_text is None:
+            return
+        self._add_tag(self._active_tag_text)
+        self._active_tag_text = None
+
+    def _add_tag(self, raw_value: str) -> None:
+        value = " ".join(raw_value.split()).strip()
+        if not value:
+            return
+        lowered = value.lower()
+        if lowered in {"built with", "try it out", "created by"}:
+            return
+        if all(existing.lower() != lowered for existing in self.tags):
+            self.tags.append(value)

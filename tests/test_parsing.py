@@ -15,10 +15,17 @@ SAMPLE_HTML = """
   <head>
     <meta property="og:title" content="Example Project - Devpost" />
     <meta property="og:description" content="An example project description." />
+    <meta property="og:image" content="https://cdn.example.com/project-cover.png" />
   </head>
   <body>
     <h1>Example Project</h1>
     <h3>An example tagline.</h3>
+    <div id="built-with">
+      <ul>
+        <li><span class="cp-tag">python</span></li>
+        <li><span class="cp-tag recognized-tag"><a href="https://devpost.com/software/built-with/fastapi">fastapi</a></span></li>
+      </ul>
+    </div>
     <nav class="app-links section">
       <ul data-role="software-urls">
         <li>
@@ -33,7 +40,10 @@ SAMPLE_HTML = """
       <a href="https://some-hackathon.devpost.com/">Some Hackathon 2026</a>
     </div>
     <section id="app-team">
-      <a class="user-profile-link" href="https://devpost.com/janedoe">Jane Doe</a>
+      <a class="user-profile-link" href="https://devpost.com/janedoe">
+        <img src="https://cdn.example.com/jane.png" />
+        Jane Doe
+      </a>
     </section>
   </body>
 </html>
@@ -103,8 +113,12 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(project.name, "Example Project")
         self.assertEqual(project.tagline, "An example tagline.")
         self.assertEqual(project.description, "An example project description.")
+        self.assertEqual(project.tags, ["python", "fastapi"])
         self.assertEqual(project.submitted_to, ["Some Hackathon 2026"])
         self.assertEqual(project.creators, ["Jane Doe"])
+        self.assertEqual(project.hero_image, "https://cdn.example.com/project-cover.png")
+        self.assertEqual(project.creator_profiles[0].profile_url, "https://devpost.com/janedoe")
+        self.assertEqual(project.creator_profiles[0].photo, "https://cdn.example.com/jane.png")
         self.assertIn("https://github.com/acme/example-repo", project.github_urls)
         self.assertEqual(len(project.links), 2)
 

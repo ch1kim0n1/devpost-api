@@ -9,6 +9,7 @@ from .exceptions import (
     RateLimitError,
 )
 from .models import (
+    CreatorProfile,
     ExternalLink,
     GitHubRepo,
     HackathonProjectsPage,
@@ -38,6 +39,7 @@ __all__ = [
     "UserSummary",
     "HackathonSummary",
     "HackathonProjectsPage",
+    "CreatorProfile",
     "ExternalLink",
     "GitHubRepo",
     "ProjectDetails",
