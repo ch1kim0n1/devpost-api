@@ -1,6 +1,7 @@
-"""Lightweight unofficial Devpost API wrapper."""
+"""Unofficial Devpost API client with typed models and CLI."""
 
-from .client import DevpostClient, RetryConfig
+from ._meta import __version__
+from .client import BatchFailure, DevpostClient, ProjectBatchResult, RetryConfig
 from .exceptions import (
     DevpostAPIError,
     GitHubResolutionError,
@@ -29,6 +30,8 @@ from .parsing import (
 
 __all__ = [
     "DevpostClient",
+    "BatchFailure",
+    "ProjectBatchResult",
     "RetryConfig",
     "DevpostAPIError",
     "HTTPStatusError",
@@ -49,4 +52,5 @@ __all__ = [
     "github_owner_repo",
     "hackathon_gallery_url",
     "parse_hackathon_gallery_page",
+    "__version__",
 ]

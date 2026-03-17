@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from html.parser import HTMLParser
-from urllib.parse import ParseResult, urljoin, urlparse
+from urllib.parse import ParseResult, urljoin, urlparse, urlunparse
 
 from .exceptions import GitHubResolutionError
 from .models import CreatorProfile, ExternalLink, HackathonProjectsPage, ProjectDetails
@@ -13,10 +13,10 @@ from .models import CreatorProfile, ExternalLink, HackathonProjectsPage, Project
 DEVPOST_PROJECT_PREFIX = "https://devpost.com/software/"
 DEVPOST_DOMAIN = "devpost.com"
 _GITHUB_HREF_RE = re.compile(
-    r"""href=["'](https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s"'<>]*)?)["']"""
+    r"""href=["'](https?://github\.com/[^/\s"'<>]+/[^"\s'<>]+)["']"""
 )
 _SOFTWARE_ID_RE = re.compile(r"software_id=(\d+)")
-_PROJECT_LINK_RE = re.compile(r"""href=["'](https?://devpost\.com/software/[A-Za-z0-9_.-]+(?:/[^\s"'<>]*)?)["']""")
+_HREF_RE = re.compile(r"""href=["']([^"'<>]+)["']""")
 _GALLERY_PAGE_RE = re.compile(r"project-gallery\?page=(\d+)")
 
 
@@ -63,7 +63,7 @@ def hackathon_gallery_url(hackathon_slug_or_url: str, page: int = 1) -> str:
 
 
 def parse_hackathon_gallery_page(hackathon_url: str, page: int, html: str) -> HackathonProjectsPage:
-    project_urls = list(_unique(match.group(1).rstrip(").,;") for match in _PROJECT_LINK_RE.finditer(html)))
+    project_urls = _extract_project_urls_from_gallery_html(html)
     page_nums = [int(match.group(1)) for match in _GALLERY_PAGE_RE.finditer(html)]
     total_pages = max(page_nums) if page_nums else max(1, page)
     return HackathonProjectsPage(
@@ -138,6 +138,41 @@ def parse_project_details(url: str, html: str) -> ProjectDetails:
 
 def _extract_github_urls(html: str) -> list[str]:
     return list(_unique(match.group(1).rstrip(").,;") for match in _GITHUB_HREF_RE.finditer(html)))
+
+
+def _extract_project_urls_from_gallery_html(html: str) -> list[str]:
+    project_urls: list[str] = []
+    for match in _HREF_RE.finditer(html):
+        href = match.group(1).strip().rstrip(").,;")
+        if not href:
+            continue
+        normalized = _normalize_devpost_software_href(href)
+        if normalized:
+            project_urls.append(normalized)
+    return _unique(project_urls)
+
+
+def _normalize_devpost_software_href(href: str) -> str | None:
+    if href.startswith("//"):
+        candidate = f"https:{href}"
+    elif href.startswith("/"):
+        candidate = urljoin("https://devpost.com", href)
+    elif href.startswith("http://") or href.startswith("https://"):
+        candidate = href
+    else:
+        return None
+
+    parsed = urlparse(candidate)
+    netloc = parsed.netloc.lower().replace("www.", "")
+    if netloc != DEVPOST_DOMAIN:
+        return None
+    if not parsed.path.startswith("/software/"):
+        return None
+    slug = parsed.path.removeprefix("/software/").strip("/")
+    if not slug:
+        return None
+    clean_path = f"/software/{slug.split('/', 1)[0]}"
+    return urlunparse(("https", DEVPOST_DOMAIN, clean_path, "", "", ""))
 
 
 def _unique(values: Iterable[str]) -> list[str]:

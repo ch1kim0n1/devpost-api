@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from ._meta import default_user_agent
 from .exceptions import DevpostAPIError, HTTPStatusError, ParseError, RateLimitError
 from .models import (
     GitHubRepo,
@@ -70,13 +71,29 @@ class _CacheEntry:
     expires_at: float
 
 
+@dataclass(frozen=True)
+class BatchFailure:
+    """Failure item for best-effort batch operations."""
+
+    input_value: str
+    error: str
+
+
+@dataclass(frozen=True)
+class ProjectBatchResult:
+    """Result payload for batch project fetches."""
+
+    projects: list[ProjectDetails]
+    failures: list[BatchFailure]
+
+
 class DevpostClient:
     """Lightweight client with zero runtime dependencies."""
 
     def __init__(
         self,
         timeout: float = 15.0,
-        user_agent: str = "devpost-api-lite/0.2.0",
+        user_agent: str | None = None,
         github_token: str | None = None,
         retry_config: RetryConfig | None = None,
         max_workers: int = 8,
@@ -96,7 +113,7 @@ class DevpostClient:
             raise ValueError("cache_max_entries must be >= 1")
 
         self.timeout = timeout
-        self.user_agent = user_agent
+        self.user_agent = user_agent or default_user_agent()
         self.github_token = github_token
         self.retry_config = retry_config or RetryConfig()
         self.max_workers = max_workers
@@ -143,6 +160,62 @@ class DevpostClient:
             for item in hackathons_payload
             if isinstance(item, dict)
         ]
+
+    def iter_software(
+        self,
+        *,
+        query: str | None = None,
+        start_page: int = 1,
+        max_pages: int | None = None,
+    ) -> Iterable[SoftwareSummary]:
+        page = max(1, start_page)
+        pages_seen = 0
+        while True:
+            items = self.list_software(page=page, query=query)
+            if not items:
+                return
+            yield from items
+            page += 1
+            pages_seen += 1
+            if max_pages is not None and pages_seen >= max_pages:
+                return
+
+    def iter_users(
+        self,
+        *,
+        start_page: int = 1,
+        max_pages: int | None = None,
+    ) -> Iterable[UserSummary]:
+        page = max(1, start_page)
+        pages_seen = 0
+        while True:
+            items = self.list_users(page=page)
+            if not items:
+                return
+            yield from items
+            page += 1
+            pages_seen += 1
+            if max_pages is not None and pages_seen >= max_pages:
+                return
+
+    def iter_hackathons(
+        self,
+        *,
+        status: str | None = None,
+        start_page: int = 1,
+        max_pages: int | None = None,
+    ) -> Iterable[HackathonSummary]:
+        page = max(1, start_page)
+        pages_seen = 0
+        while True:
+            items = self.list_hackathons(page=page, status=status)
+            if not items:
+                return
+            yield from items
+            page += 1
+            pages_seen += 1
+            if max_pages is not None and pages_seen >= max_pages:
+                return
 
     def get_project(
         self,
@@ -203,6 +276,68 @@ class DevpostClient:
             ),
             raise_on_error=raise_on_error,
         )
+
+    def get_projects(
+        self,
+        slugs_or_urls: Iterable[str],
+        include_github: bool = False,
+        *,
+        raise_on_error: bool = True,
+    ) -> list[ProjectDetails]:
+        ordered_urls = _unique_preserve_order(slugs_or_urls)
+        return self._parallel_map(
+            ordered_urls,
+            lambda project_url: self.get_project(
+                project_url,
+                include_github=include_github,
+                raise_on_error=raise_on_error,
+            ),
+            raise_on_error=raise_on_error,
+        )
+
+    def collect_projects(
+        self,
+        slugs_or_urls: Iterable[str],
+        include_github: bool = False,
+    ) -> ProjectBatchResult:
+        ordered_urls = _unique_preserve_order(slugs_or_urls)
+        if not ordered_urls:
+            return ProjectBatchResult(projects=[], failures=[])
+
+        projects: list[ProjectDetails] = []
+        failures: list[BatchFailure] = []
+
+        def mapper(project_url: str) -> ProjectDetails:
+            return self.get_project(
+                project_url,
+                include_github=include_github,
+                raise_on_error=False,
+            )
+
+        if self.max_workers <= 1 or len(ordered_urls) <= 1:
+            for project_url in ordered_urls:
+                try:
+                    projects.append(mapper(project_url))
+                except DevpostAPIError as exc:
+                    failures.append(BatchFailure(input_value=project_url, error=str(exc)))
+            return ProjectBatchResult(projects=projects, failures=failures)
+
+        workers = min(self.max_workers, len(ordered_urls))
+        result_by_idx: list[ProjectDetails | None] = [None] * len(ordered_urls)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            future_to_item = {
+                executor.submit(mapper, project_url): (idx, project_url)
+                for idx, project_url in enumerate(ordered_urls)
+            }
+            for future in as_completed(future_to_item):
+                idx, project_url = future_to_item[future]
+                try:
+                    result_by_idx[idx] = future.result()
+                except DevpostAPIError as exc:
+                    failures.append(BatchFailure(input_value=project_url, error=str(exc)))
+
+        projects = [item for item in result_by_idx if item is not None]
+        return ProjectBatchResult(projects=projects, failures=failures)
 
     def get_github_repo(self, url_or_owner_repo: str) -> GitHubRepo:
         owner, repo = github_owner_repo(url_or_owner_repo)
