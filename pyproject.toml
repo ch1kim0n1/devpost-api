@@ -7,16 +7,18 @@ name = "devpost-api"
 version = "1.0.1"
 description = "Unofficial Devpost API client with resilient scraping, typed models, and CLI tooling."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.9,<4.0"
 license = { text = "MIT" }
 authors = [
-  { name = "Vladislav Kondratyev" }
+  { name = "Vladislav Kondratyev", email = "ch1kim0n1@gmail.com" }
 ]
-keywords = ["devpost", "api", "hackathon", "github", "scraping"]
+keywords = ["devpost", "hackathon", "api", "scraping", "web-scraping"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: MIT License",
+  "Natural Language :: English",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.9",
@@ -33,6 +35,7 @@ dependencies = []
 Homepage = "https://github.com/ch1kim0n1/devpost-api"
 Repository = "https://github.com/ch1kim0n1/devpost-api"
 Issues = "https://github.com/ch1kim0n1/devpost-api/issues"
+Changelog = "https://github.com/ch1kim0n1/devpost-api/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [

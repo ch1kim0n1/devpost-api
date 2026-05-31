@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -111,7 +112,11 @@ def main(argv: list[str] | None = None) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="devpost-api", description="Unofficial Devpost API wrapper CLI")
     parser.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds")
-    parser.add_argument("--github-token", default=None, help="Optional GitHub token for higher rate limits")
+    parser.add_argument(
+        "--github-token",
+        default=os.environ.get("DEVPOST_GITHUB_TOKEN"),
+        help="GitHub personal access token (prefer DEVPOST_GITHUB_TOKEN env var for security)",
+    )
     parser.add_argument(
         "--format",
         choices=["json", "jsonl", "csv", "table"],
@@ -204,29 +209,19 @@ def _build_parser() -> argparse.ArgumentParser:
     github.add_argument("repo", nargs="?")
     github.add_argument("--input-file", default=None, help="Path to file with one repo value per line")
     github.add_argument("--stdin", action="store_true", help="Read repo values from stdin")
-    github.add_argument("--best-effort", action="store_true", help="Skip invalid repos in batch mode")
+    github.add_argument("--best-effort", action="store_true", help="Skip failures in batch mode")
 
     return parser
 
 
-def _jsonable(value: Any) -> Any:
-    if is_dataclass(value) and not isinstance(value, type):
-        return {k: _jsonable(v) for k, v in asdict(value).items()}
-    if isinstance(value, list):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, dict):
-        return {k: _jsonable(v) for k, v in value.items()}
-    return value
-
-
-def _render_payload(payload: Any, *, output_format: str, fields: str | None) -> None:
-    jsonable = _jsonable(payload)
-    filtered = _apply_fields(jsonable, fields)
+def _render_payload(payload: Any, output_format: str, fields: str | None) -> None:
+    filtered = _apply_fields(payload, fields)
     if output_format == "json":
-        print(json.dumps(filtered, ensure_ascii=False, indent=2))
+        print(json.dumps(filtered, indent=2, default=_json_default, ensure_ascii=False))
         return
     if output_format == "jsonl":
-        for item in _to_output_rows(filtered):
+        rows = _to_output_rows(filtered)
+        for item in rows:
             print(json.dumps(item, ensure_ascii=False))
         return
     if output_format == "csv":
@@ -361,9 +356,12 @@ def _parse_fields(fields: str | None) -> list[str]:
 def _pages_type(value: str) -> int | None:
     if value.lower() == "all":
         return None
-    num = int(value)
+    try:
+        num = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"pages must be a positive integer or 'all', got: {value!r}")
     if num < 1:
-        raise argparse.ArgumentTypeError("pages must be >= 1 or 'all'")
+        raise argparse.ArgumentTypeError(f"pages must be >= 1 or 'all', got: {num}")
     return num
 
 

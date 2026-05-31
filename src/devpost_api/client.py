@@ -565,7 +565,7 @@ def _build_url(base_url: str, params: dict[str, Any] | None = None) -> str:
 
 
 def _read_http_error_body(exc: HTTPError) -> str | None:
-    with suppress(Exception):
+    with suppress(OSError, UnicodeDecodeError, AttributeError):
         return exc.read().decode("utf-8")[:400]
     return None
 
@@ -589,7 +589,7 @@ def _parse_retry_after_seconds(value: str | None) -> float | None:
             retry_at = retry_at.replace(tzinfo=timezone.utc)
         now = datetime.now(tz=timezone.utc)
         return max(0.0, (retry_at - now).total_seconds())
-    except Exception:
+    except (ValueError, TypeError, AttributeError):
         return None
 
 
