@@ -1,7 +1,13 @@
 """Unofficial Devpost API client with typed models and CLI."""
 
 from ._meta import __version__
-from .client import BatchFailure, DevpostClient, ProjectBatchResult, RetryConfig
+from .client import (
+    BatchFailure,
+    DevpostClient,
+    GitHubRepoBatchResult,
+    ProjectBatchResult,
+    RetryConfig,
+)
 from .exceptions import (
     DevpostAPIError,
     GitHubResolutionError,
@@ -32,6 +38,7 @@ __all__ = [
     "DevpostClient",
     "BatchFailure",
     "ProjectBatchResult",
+    "GitHubRepoBatchResult",
     "RetryConfig",
     "DevpostAPIError",
     "HTTPStatusError",

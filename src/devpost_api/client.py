@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
+from email.message import Message
 from email.utils import parsedate_to_datetime
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
@@ -87,6 +88,14 @@ class ProjectBatchResult:
     failures: list[BatchFailure]
 
 
+@dataclass(frozen=True)
+class GitHubRepoBatchResult:
+    """Result payload for batch GitHub repo fetches."""
+
+    repos: list[GitHubRepo]
+    failures: list[BatchFailure]
+
+
 class DevpostClient:
     """Lightweight client with zero runtime dependencies."""
 
@@ -131,16 +140,12 @@ class DevpostClient:
         if query:
             params["query"] = query
         payload = self._get_json(DEVPOST_SOFTWARE_API, params=params)
-        software_payload = payload.get("software")
-        if not isinstance(software_payload, list):
-            return []
+        software_payload = _require_list(payload, "software", DEVPOST_SOFTWARE_API)
         return [SoftwareSummary.from_json(item) for item in software_payload if isinstance(item, dict)]
 
     def list_users(self, page: int = 1) -> list[UserSummary]:
         payload = self._get_json(DEVPOST_USERS_API, params={"page": page})
-        users_payload = payload.get("users")
-        if not isinstance(users_payload, list):
-            return []
+        users_payload = _require_list(payload, "users", DEVPOST_USERS_API)
         return [UserSummary.from_json(item) for item in users_payload if isinstance(item, dict)]
 
     def list_hackathons(
@@ -152,9 +157,7 @@ class DevpostClient:
         if status:
             params["status[]"] = status
         payload = self._get_json(DEVPOST_HACKATHONS_API, params=params)
-        hackathons_payload = payload.get("hackathons")
-        if not isinstance(hackathons_payload, list):
-            return []
+        hackathons_payload = _require_list(payload, "hackathons", DEVPOST_HACKATHONS_API)
         return [
             HackathonSummary.from_json(item)
             for item in hackathons_payload
@@ -223,10 +226,14 @@ class DevpostClient:
         include_github: bool = False,
         *,
         raise_on_error: bool = True,
+        strict: bool = False,
     ) -> ProjectDetails:
-        url = to_project_url(slug_or_url)
+        try:
+            url = to_project_url(slug_or_url)
+        except ValueError as exc:
+            raise DevpostAPIError(str(exc)) from exc
         html = self._get_text(url)
-        project = parse_project_details(url, html)
+        project = parse_project_details(url, html, strict=strict)
         if include_github:
             project.github_repos = self.get_github_repos(
                 project.github_urls,
@@ -239,7 +246,10 @@ class DevpostClient:
         hackathon_slug_or_url: str,
         page: int = 1,
     ) -> HackathonProjectsPage:
-        url = hackathon_gallery_url(hackathon_slug_or_url, page=page)
+        try:
+            url = hackathon_gallery_url(hackathon_slug_or_url, page=page)
+        except ValueError as exc:
+            raise DevpostAPIError(str(exc)) from exc
         html = self._get_text(url)
         return parse_hackathon_gallery_page(hackathon_slug_or_url, page=page, html=html)
 
@@ -276,6 +286,24 @@ class DevpostClient:
             ),
             raise_on_error=raise_on_error,
         )
+
+    def scout_hackathon_projects_report(
+        self,
+        hackathon_slug_or_url: str,
+        pages: int | None = 1,
+        include_github: bool = False,
+    ) -> ProjectBatchResult:
+        """Best-effort scout that reports per-project failures instead of dropping them."""
+        urls = self.list_hackathon_project_urls(hackathon_slug_or_url, pages=pages)
+        projects, failures = self._parallel_map_collect(
+            urls,
+            lambda project_url: self.get_project(
+                project_url,
+                include_github=include_github,
+                raise_on_error=False,
+            ),
+        )
+        return ProjectBatchResult(projects=projects, failures=failures)
 
     def get_projects(
         self,
@@ -356,6 +384,21 @@ class DevpostClient:
             self.get_github_repo,
             raise_on_error=raise_on_error,
         )
+        return self._dedupe_repos(repos)
+
+    def collect_github_repos(
+        self,
+        urls_or_owner_repo: Iterable[str],
+    ) -> GitHubRepoBatchResult:
+        """Best-effort GitHub repo fetch that reports per-item failures."""
+        repos, failures = self._parallel_map_collect(
+            _unique_preserve_order(urls_or_owner_repo),
+            self.get_github_repo,
+        )
+        return GitHubRepoBatchResult(repos=self._dedupe_repos(repos), failures=failures)
+
+    @staticmethod
+    def _dedupe_repos(repos: list[GitHubRepo]) -> list[GitHubRepo]:
         deduped: list[GitHubRepo] = []
         seen_full_names: set[str] = set()
         for repo in repos:
@@ -424,17 +467,23 @@ class DevpostClient:
             request = Request(final_url, method=method, headers=headers)
             try:
                 with urlopen(request, timeout=self.timeout) as response:
-                    response_body = cast(bytes, response.read()).decode("utf-8")
+                    raw_body = cast(bytes, response.read())
+                    charset = response.headers.get_content_charset()
+                    response_body = _decode_body(raw_body, charset, final_url)
                     self._cache_set(cache_key, response_body)
                     return response_body
             except HTTPError as exc:
                 error_body = _read_http_error_body(exc)
-                retry_after = _parse_retry_after_seconds(exc.headers.get("Retry-After"))
-                if self._should_retry_http(method, exc.code, attempt, max_attempts):
+                retry_after = _retry_after_from_headers(exc.headers)
+                is_rate_limited = _is_rate_limit_response(exc.code, exc.headers)
+                if (
+                    is_rate_limited
+                    and self._should_retry_rate_limit(method, attempt, max_attempts)
+                ) or self._should_retry_http(method, exc.code, attempt, max_attempts):
                     self._sleep_before_retry(attempt, retry_after)
                     attempt += 1
                     continue
-                if exc.code == 429:
+                if is_rate_limited:
                     raise RateLimitError(
                         final_url,
                         retry_after_seconds=retry_after,
@@ -463,6 +512,9 @@ class DevpostClient:
             and status_code in self.retry_config.retry_status_codes
         )
 
+    def _should_retry_rate_limit(self, method: str, attempt: int, max_attempts: int) -> bool:
+        return attempt < max_attempts and method in self.retry_config.retry_methods
+
     def _should_retry_network(self, method: str, attempt: int, max_attempts: int) -> bool:
         return (
             attempt < max_attempts
@@ -472,7 +524,9 @@ class DevpostClient:
 
     def _sleep_before_retry(self, attempt: int, retry_after: float | None) -> None:
         if retry_after is not None and retry_after > 0:
-            wait_seconds = retry_after
+            # Bound a server-supplied Retry-After by max_backoff so a misconfigured
+            # or hostile upstream cannot block the call for hours/days.
+            wait_seconds = min(retry_after, self.retry_config.max_backoff)
         else:
             wait_seconds = min(
                 self.retry_config.max_backoff,
@@ -555,6 +609,65 @@ class DevpostClient:
                         raise
         return [result for result in results if result is not None]
 
+    def _parallel_map_collect(
+        self,
+        values: list[str],
+        fn: Callable[[str], Any],
+    ) -> tuple[list[Any], list[BatchFailure]]:
+        """Map ``fn`` over ``values`` collecting both results and per-item failures.
+
+        Unlike ``_parallel_map`` in best-effort mode, this never silently drops a
+        failed item: every failure is recorded as a :class:`BatchFailure` so callers
+        can detect and report partial data.
+        """
+        failures: list[BatchFailure] = []
+        if self.max_workers <= 1 or len(values) <= 1:
+            output: list[Any] = []
+            for value in values:
+                try:
+                    output.append(fn(value))
+                except DevpostAPIError as exc:
+                    failures.append(BatchFailure(input_value=value, error=str(exc)))
+            return output, failures
+
+        workers = min(self.max_workers, len(values))
+        results: list[Any | None] = [None] * len(values)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            future_to_idx = {
+                executor.submit(fn, value): idx for idx, value in enumerate(values)
+            }
+            for future in as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                try:
+                    results[idx] = future.result()
+                except DevpostAPIError as exc:
+                    failures.append(
+                        BatchFailure(input_value=values[idx], error=str(exc))
+                    )
+        return [result for result in results if result is not None], failures
+
+
+def _require_list(payload: dict[str, Any], key: str, url: str) -> list[Any]:
+    """Return ``payload[key]`` as a list, distinguishing drift from emptiness.
+
+    A *present-but-empty* list (genuine end-of-results) returns ``[]``. A missing
+    key or non-list value indicates an unexpected response shape (API drift or an
+    HTML/error page served with HTTP 200) and raises :class:`ParseError` so it is
+    not silently misread as "no more results".
+    """
+    if key not in payload:
+        raise ParseError(
+            f"Response from {url} is missing the expected {key!r} key; "
+            "the API shape may have changed or an error page was returned."
+        )
+    value = payload[key]
+    if not isinstance(value, list):
+        raise ParseError(
+            f"Response from {url} has a non-list {key!r} value "
+            f"(got {type(value).__name__}); the API shape may have changed."
+        )
+    return value
+
 
 def _build_url(base_url: str, params: dict[str, Any] | None = None) -> str:
     if not params:
@@ -562,6 +675,31 @@ def _build_url(base_url: str, params: dict[str, Any] | None = None) -> str:
     query = urlencode(params, doseq=True)
     separator = "&" if "?" in base_url else "?"
     return f"{base_url}{separator}{query}"
+
+
+def _decode_body(raw: bytes, charset: str | None, url: str) -> str:
+    """Decode a response body honoring the declared charset.
+
+    Prefers the Content-Type charset, defaults to UTF-8, and never lets a raw
+    ``UnicodeDecodeError`` escape the ``DevpostAPIError`` hierarchy: an unknown
+    charset label or undecodable bytes fall back to UTF-8 with
+    ``errors="replace"`` as a last resort.
+    """
+    _ = url  # reserved for future diagnostics; kept for a stable signature
+    encoding = charset or "utf-8"
+    try:
+        return raw.decode(encoding)
+    except LookupError:
+        # Unknown/unsupported charset label declared by the server.
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw.decode("utf-8", errors="replace")
+    except UnicodeDecodeError:
+        if encoding.lower() not in {"utf-8", "utf8"}:
+            with suppress(UnicodeDecodeError):
+                return raw.decode("utf-8")
+        return raw.decode("utf-8", errors="replace")
 
 
 def _read_http_error_body(exc: HTTPError) -> str | None:
@@ -591,6 +729,41 @@ def _parse_retry_after_seconds(value: str | None) -> float | None:
         return max(0.0, (retry_at - now).total_seconds())
     except (ValueError, TypeError, AttributeError):
         return None
+
+
+def _is_rate_limit_response(status_code: int, headers: Message) -> bool:
+    """Detect a rate-limit response.
+
+    Treats HTTP 429 as rate limiting, and also HTTP 403 when GitHub-style
+    ``X-RateLimit-Remaining: 0`` (or a ``Retry-After``) header is present, since
+    GitHub signals primary/secondary rate limits with 403, not only 429.
+    """
+    if status_code == 429:
+        return True
+    if status_code == 403:
+        remaining = headers.get("X-RateLimit-Remaining")
+        if remaining is not None and remaining.strip() == "0":
+            return True
+        if headers.get("Retry-After") is not None:
+            return True
+    return False
+
+
+def _retry_after_from_headers(headers: Message) -> float | None:
+    """Resolve a retry delay from ``Retry-After`` or GitHub's ``X-RateLimit-Reset``."""
+    retry_after = _parse_retry_after_seconds(headers.get("Retry-After"))
+    if retry_after is not None:
+        return retry_after
+
+    reset = headers.get("X-RateLimit-Reset")
+    if reset:
+        try:
+            reset_epoch = float(reset.strip())
+        except ValueError:
+            return None
+        now = datetime.now(tz=timezone.utc).timestamp()
+        return max(0.0, reset_epoch - now)
+    return None
 
 
 def _unique_preserve_order(values: Iterable[str]) -> list[str]:
