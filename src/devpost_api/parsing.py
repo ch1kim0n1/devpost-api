@@ -7,11 +7,25 @@ from collections.abc import Iterable
 from html.parser import HTMLParser
 from urllib.parse import ParseResult, urljoin, urlparse, urlunparse
 
-from .exceptions import GitHubResolutionError
+from .exceptions import GitHubResolutionError, ParseError
 from .models import CreatorProfile, ExternalLink, HackathonProjectsPage, ProjectDetails
 
 DEVPOST_PROJECT_PREFIX = "https://devpost.com/software/"
 DEVPOST_DOMAIN = "devpost.com"
+
+
+def _is_allowed_devpost_host(hostname: str | None) -> bool:
+    """Return True if ``hostname`` is devpost.com or a devpost.com subdomain.
+
+    Used to enforce the trust boundary for project/gallery fetches and prevent
+    SSRF to arbitrary internal hosts (e.g. cloud metadata, localhost).
+    ``hostname`` should come from :func:`urllib.parse.urlparse`, which already
+    strips any port/userinfo and lowercases the host.
+    """
+    if not hostname:
+        return False
+    host = hostname.rstrip(".")
+    return host == DEVPOST_DOMAIN or host.endswith(f".{DEVPOST_DOMAIN}")
 _GITHUB_HREF_RE = re.compile(
     r"""href=["'](https?://github\.com/[^/\s"'<>]+/[^"\s'<>]+)["']"""
 )
@@ -27,7 +41,16 @@ def to_project_url(slug_or_url: str) -> str:
         raise ValueError("slug_or_url cannot be empty")
 
     parsed = urlparse(value)
-    if parsed.scheme in {"http", "https"} and parsed.netloc:
+    if parsed.scheme or parsed.netloc:
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError(
+                f"Unsupported URL scheme {parsed.scheme!r}; only http/https are allowed"
+            )
+        if not _is_allowed_devpost_host(parsed.hostname):
+            raise ValueError(
+                f"Refusing to fetch non-Devpost host {parsed.netloc!r}; "
+                f"only {DEVPOST_DOMAIN} and its subdomains are allowed"
+            )
         return value
 
     cleaned = value.strip("/")
@@ -43,16 +66,28 @@ def to_hackathon_url(slug_or_url: str) -> str:
         raise ValueError("slug_or_url cannot be empty")
 
     parsed = urlparse(value)
-    if parsed.scheme in {"http", "https"} and parsed.netloc:
+    if parsed.scheme or parsed.netloc:
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError(
+                f"Unsupported URL scheme {parsed.scheme!r}; only http/https are allowed"
+            )
+        if not _is_allowed_devpost_host(parsed.hostname):
+            raise ValueError(
+                f"Refusing to fetch non-Devpost host {parsed.netloc!r}; "
+                f"only {DEVPOST_DOMAIN} and its subdomains are allowed"
+            )
         return f"{parsed.scheme}://{parsed.netloc}"
 
-    if value.endswith(f".{DEVPOST_DOMAIN}"):
+    if value.endswith(f".{DEVPOST_DOMAIN}") or value == DEVPOST_DOMAIN:
         return f"https://{value}"
 
     if "." not in value:
         return f"https://{value}.{DEVPOST_DOMAIN}"
 
-    return f"https://{value}"
+    raise ValueError(
+        f"Refusing to fetch non-Devpost host {value!r}; "
+        f"only {DEVPOST_DOMAIN} and its subdomains are allowed"
+    )
 
 
 def hackathon_gallery_url(hackathon_slug_or_url: str, page: int = 1) -> str:
@@ -106,7 +141,27 @@ def github_owner_repo(url_or_owner_repo: str) -> tuple[str, str]:
     raise GitHubResolutionError(f"Cannot resolve GitHub owner/repo from: {value}")
 
 
-def parse_project_details(url: str, html: str) -> ProjectDetails:
+def parse_project_details(url: str, html: str, *, strict: bool = False) -> ProjectDetails:
+    """Parse a Devpost project page into :class:`ProjectDetails`.
+
+    Devpost markup is scraped via hardcoded anchors with fallbacks, in priority order:
+
+    * **name**: first ``<h1>`` text, then the ``og:title`` meta tag.
+    * **tagline**: first ``<h3>`` text.
+    * **description**: ``og:description`` meta tag.
+    * **hero image / images**: ``og:image`` meta and ``<img src|data-src>``.
+    * **tags**: ``#built-with`` ``span.cp-tag`` elements and the ``keywords`` meta.
+    * **links**: anchors inside ``nav.app-links``.
+    * **creators**: ``a.user-profile-link`` anchors inside ``#app-team``.
+    * **submitted_to**: anchors inside ``#submissions``.
+    * **github_urls**: any github.com hrefs anywhere in the document.
+    * **software_id**: ``software_id=<n>`` token anywhere in the HTML.
+
+    When ``strict`` is True, a page from which no project name could be recovered
+    (neither an ``<h1>`` nor an ``og:title``) raises :class:`ParseError` so callers
+    can distinguish a genuine empty result from selector/markup drift, instead of
+    silently returning a ``ProjectDetails`` with empty fields.
+    """
     parser = _ProjectParser(url)
     parser.feed(html)
     parser.close()
@@ -118,10 +173,17 @@ def parse_project_details(url: str, html: str) -> ProjectDetails:
 
     github_urls = list(_unique(parser.github_urls + _extract_github_urls(html)))
 
+    name = parser.name or parser.og_title or ""
+    if strict and not name:
+        raise ParseError(
+            f"Could not parse a project name from {url}; the page markup may have "
+            "changed (no <h1> or og:title found)."
+        )
+
     return ProjectDetails(
         source_url=url,
         slug=slug_from_project_url(url),
-        name=parser.name or parser.og_title or "",
+        name=name,
         software_id=software_id,
         tagline=parser.tagline,
         description=parser.description,
