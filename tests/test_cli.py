@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from devpost_api.cli import main
@@ -119,11 +120,11 @@ class CLITests(unittest.TestCase):
         self.assertEqual(len(payload["errors"]), 1)
 
     def test_github_batch_input_file(self) -> None:
-        with tempfile.NamedTemporaryFile("w+", encoding="utf-8") as handle:
-            handle.write("acme/repo\nbad\n")
-            handle.flush()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            input_path = Path(tmpdir) / "repos.txt"
+            input_path.write_text("acme/repo\nbad\n", encoding="utf-8")
             code, output, _ = self._run(
-                ["--format", "json", "github", "--input-file", handle.name, "--best-effort"],
+                ["--format", "json", "github", "--input-file", str(input_path), "--best-effort"],
             )
         self.assertEqual(code, 3)
         payload = json.loads(output)

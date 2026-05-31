@@ -11,9 +11,18 @@ from devpost_api.client import DevpostClient, RetryConfig, _parse_retry_after_se
 from devpost_api.exceptions import DevpostAPIError, RateLimitError
 
 
+class _FakeHeaders:
+    def __init__(self, charset: str | None = None) -> None:
+        self._charset = charset
+
+    def get_content_charset(self) -> str | None:
+        return self._charset
+
+
 class _FakeResponse:
-    def __init__(self, body: str) -> None:
-        self._body = body.encode("utf-8")
+    def __init__(self, body: bytes | str, charset: str | None = None) -> None:
+        self._body = body.encode("utf-8") if isinstance(body, str) else body
+        self.headers = _FakeHeaders(charset)
 
     def read(self) -> bytes:
         return self._body
@@ -25,8 +34,10 @@ class _FakeResponse:
         return False
 
 
-def _http_error(url: str, status: int, body: str = "") -> HTTPError:
-    return HTTPError(url, status, "error", hdrs={}, fp=BytesIO(body.encode("utf-8")))
+def _http_error(
+    url: str, status: int, body: str = "", headers: dict[str, str] | None = None
+) -> HTTPError:
+    return HTTPError(url, status, "error", hdrs=headers or {}, fp=BytesIO(body.encode("utf-8")))
 
 
 class ReliabilityTests(unittest.TestCase):

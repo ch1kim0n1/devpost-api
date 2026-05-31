@@ -8,9 +8,18 @@ from devpost_api.exceptions import DevpostAPIError
 from devpost_api.models import ProjectDetails
 
 
+class _FakeHeaders:
+    def __init__(self, charset: str | None = None) -> None:
+        self._charset = charset
+
+    def get_content_charset(self) -> str | None:
+        return self._charset
+
+
 class _FakeResponse:
-    def __init__(self, body: str) -> None:
-        self._body = body.encode("utf-8")
+    def __init__(self, body: bytes | str, charset: str | None = None) -> None:
+        self._body = body.encode("utf-8") if isinstance(body, str) else body
+        self.headers = _FakeHeaders(charset)
 
     def read(self) -> bytes:
         return self._body
