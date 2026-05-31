@@ -15,6 +15,17 @@ from .client import DevpostClient, RetryConfig
 from .exceptions import DevpostAPIError
 
 
+def _to_primitive(value: Any) -> Any:
+    """Recursively convert dataclass models to plain dict/list primitives."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return {key: _to_primitive(item) for key, item in asdict(value).items()}
+    if isinstance(value, dict):
+        return {key: _to_primitive(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_primitive(item) for item in value]
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -69,12 +80,25 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "hackathon-projects":
             payload = client.list_hackathon_project_urls(args.hackathon, pages=args.pages)
         elif args.command == "scout":
-            payload = client.scout_hackathon_projects(
-                args.hackathon,
-                pages=args.pages,
-                include_github=args.with_github,
-                raise_on_error=not args.best_effort,
-            )
+            if args.best_effort:
+                report = client.scout_hackathon_projects_report(
+                    args.hackathon,
+                    pages=args.pages,
+                    include_github=args.with_github,
+                )
+                payload = {
+                    "items": report.projects,
+                    "errors": report.failures,
+                    "total_failures": len(report.failures),
+                }
+                partial_failures = bool(report.failures)
+            else:
+                payload = client.scout_hackathon_projects(
+                    args.hackathon,
+                    pages=args.pages,
+                    include_github=args.with_github,
+                    raise_on_error=True,
+                )
         elif args.command == "github":
             values = _resolve_many_inputs(
                 single_value=args.repo,
@@ -99,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             parser.print_help()
             return 1
-    except DevpostAPIError as exc:
+    except (DevpostAPIError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
@@ -215,9 +239,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _render_payload(payload: Any, output_format: str, fields: str | None) -> None:
-    filtered = _apply_fields(payload, fields)
+    primitive = _to_primitive(payload)
+    filtered = _apply_fields(primitive, fields)
     if output_format == "json":
-        print(json.dumps(filtered, indent=2, default=_json_default, ensure_ascii=False))
+        print(json.dumps(filtered, indent=2, ensure_ascii=False))
         return
     if output_format == "jsonl":
         rows = _to_output_rows(filtered)
@@ -358,8 +383,10 @@ def _pages_type(value: str) -> int | None:
         return None
     try:
         num = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"pages must be a positive integer or 'all', got: {value!r}")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"pages must be a positive integer or 'all', got: {value!r}"
+        ) from exc
     if num < 1:
         raise argparse.ArgumentTypeError(f"pages must be >= 1 or 'all', got: {num}")
     return num
