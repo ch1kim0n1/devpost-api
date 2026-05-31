@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "devpost-api"
-version = "1.0.1"
+dynamic = ["version"]
 description = "Unofficial Devpost API client with resilient scraping, typed models, and CLI tooling."
 readme = "README.md"
 requires-python = ">=3.9,<4.0"
@@ -48,6 +48,9 @@ dev = [
 
 [project.scripts]
 devpost-api = "devpost_api.cli:main"
+
+[tool.hatch.version]
+path = "src/devpost_api/_meta.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/devpost_api"]
