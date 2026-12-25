@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from devpost_api.cli import main
+from devpost_api.cli import _build_parser, main
 from devpost_api.client import BatchFailure, ProjectBatchResult
 from devpost_api.exceptions import DevpostAPIError
 from devpost_api.models import GitHubRepo, ProjectDetails, SoftwareSummary
@@ -131,6 +132,11 @@ class CLITests(unittest.TestCase):
         self.assertEqual(payload["total_inputs"], 2)
         self.assertEqual(len(payload["items"]), 1)
         self.assertEqual(len(payload["errors"]), 1)
+
+    def test_github_token_environment_variable_is_default(self) -> None:
+        with patch.dict(os.environ, {"DEVPOST_GITHUB_TOKEN": "test-token-value"}):
+            args = _build_parser().parse_args(["github", "acme/repo"])
+        self.assertEqual(args.github_token, "test-token-value")
 
 
 if __name__ == "__main__":

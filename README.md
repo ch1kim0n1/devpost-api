@@ -76,6 +76,13 @@ printf "openai/openai-python\npsf/requests\n" | devpost-api github --stdin --bes
 
 If `devpost-api` is not on your `PATH`, use `python -m devpost_api.cli ...`.
 
+### GitHub token security
+
+For GitHub enrichment, set `DEVPOST_GITHUB_TOKEN` in the environment instead of
+passing a token with `--github-token`. Command-line arguments can be visible to
+other users through process listings. The CLI keeps `--github-token` for
+compatibility.
+
 ## Public API
 
 - `DevpostClient.list_software(page=1, query=None)`
