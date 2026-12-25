@@ -261,10 +261,12 @@ class DevpostClient:
         first = self.get_hackathon_projects_page(hackathon_slug_or_url, page=1)
         max_pages = first.total_pages if pages is None else max(1, pages)
         urls = list(first.project_urls)
+        seen = set(urls)
         for page in range(2, max_pages + 1):
             batch = self.get_hackathon_projects_page(hackathon_slug_or_url, page=page)
             for url in batch.project_urls:
-                if url not in urls:
+                if url not in seen:
+                    seen.add(url)
                     urls.append(url)
         return urls
 
