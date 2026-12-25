@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from devpost_api.client import DevpostClient, _build_url
 from devpost_api.exceptions import DevpostAPIError
-from devpost_api.models import ProjectDetails
+from devpost_api.models import HackathonProjectsPage, ProjectDetails
 
 
 class _FakeHeaders:
@@ -32,6 +32,16 @@ class _FakeResponse:
 
 
 class ClientTests(unittest.TestCase):
+    def test_list_hackathon_project_urls_deduplicates_across_pages_in_order(self) -> None:
+        client = DevpostClient()
+        pages = [
+            HackathonProjectsPage("https://devpost.com/hackathons/demo", 1, 2, ["a", "b"]),
+            HackathonProjectsPage("https://devpost.com/hackathons/demo", 2, 2, ["b", "c", "a", "d"]),
+        ]
+        with patch.object(client, "get_hackathon_projects_page", side_effect=pages):
+            urls = client.list_hackathon_project_urls("demo", pages=2)
+        self.assertEqual(urls, ["a", "b", "c", "d"])
+
     def test_build_url_without_params(self) -> None:
         self.assertEqual(_build_url("https://example.com"), "https://example.com")
 
